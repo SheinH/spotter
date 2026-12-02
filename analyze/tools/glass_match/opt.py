@@ -27,14 +27,18 @@ from spotter_volume import glass
 # name, lo, hi, start
 SPACE = [
     ("bezel_px", 2, 64, 18), ("thickness_px", 2, 60, 26), ("max_shift_px", 0, 30, 16),
-    ("blur_px", 1, 30, 7), ("chroma", 0, 0.4, 0.1),
+    ("frost_lod", 0, 2, 1), ("chroma", 0, 0.4, 0.1),
     ("light_deg", -180, 0, -60), ("specular", 0, 1.5, 0.55), ("fresnel", 0, 1.0, 0.06),
     ("rim_power", 0.5, 12, 1.6), ("rim_echo", 0, 1, 0.22), ("rim_line_px", 0.3, 4, 1.0),
     ("rim_broad", 0, 1, 0.25), ("rim_broad_power", 0.5, 8, 3.0),
     ("rim_a", 0, 0.6, 0.18),
     ("shadow_offset_px", 0, 20, 10), ("shadow_blur_px", 2, 30, 14), ("shadow_opacity", 0, 0.6, 0.16),
     ("contact_offset_px", 0, 4, 1), ("contact_blur_px", 0.3, 6, 2), ("contact_opacity", 0, 0.6, 0.0),
+    ("refraction_band_px", 2, 60, 20), ("blur_fill_mix", 0, 1, 0.5), ("blur_fill_minmax", 0, 1, 0.9),
 ]
+# FIT_ONLY=a,b,c fits just those; the rest stay at the repo's defaults
+if os.environ.get("FIT_ONLY"):
+    SPACE = [s for s in SPACE if s[0] in os.environ["FIT_ONLY"].split(",")]
 GLASS_FIELDS = {f for f in glass.GlassParams.__dataclass_fields__}
 
 Z = R.ZONE                                   # card + 24 logical px around it
@@ -65,7 +69,7 @@ def evaluate(v, keep=False):
     p = to_params(v)
     errs, outs = {}, {}
     for ap, light in (("light", 1.0), ("dark", 0.0)):
-        extra = dict(rim_a=v["rim_a"])
+        extra = dict(rim_a=v["rim_a"]) if "rim_a" in v else {}
         for n, bare, ref in DATA[ap]:
             out = RND.render(bare, p, light, extra)
             errs[(ap, n)] = float(np.abs(out[Z] - ref[Z]).mean()) * 255

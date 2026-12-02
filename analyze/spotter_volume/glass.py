@@ -9,9 +9,10 @@ Sources (none is Apple's own code; Apple has not published the shader):
   is strongest on the border facing the light with a weaker echo on the opposite border.
 - liquid-glass-react: a small red/blue split (chromatic aberration).
 
-The material's colour response (luma curve + chroma gain, per appearance) is not from any of
-those: it is measured from macOS's own NSGlassEffectView (regular style) over flat greys and
-colours, captured with ScreenCaptureKit and fitted per knot.
+The material's colour response follows the form of Apple's own glass shader (the
+glass_background_* functions in QuartzCore's system metallib); its values are fitted to
+macOS's NSGlassEffectView (regular style) over flat greys and colours, captured with
+ScreenCaptureKit.
 
 The maps depend only on the card's size and are built once here, in numpy. The per-frame work
 (frost, refraction lookup, tint, light) runs on the GPU in gpu_glass.py.
@@ -24,37 +25,16 @@ import numpy as np
 from scipy import ndimage
 
 
-# rows: adaptation level A (mean luma behind the card) = 0, 1/4 .. 1; columns: pixel luma
-# L = 0, 1/8 .. 1. Measured from NSGlassEffectView in a non-activating panel (the state a
-# HUD that never takes focus is drawn in; a key window's dark glass is a little lighter).
-LUMA_LIGHT = (
-    (0.5216, 0.5758, 0.6304, 0.6840, 0.7369, 0.7891, 0.8410, 0.8924, 0.9436),
-    (0.5215, 0.5759, 0.6308, 0.6844, 0.7366, 0.7894, 0.8415, 0.8923, 0.9424),
-    (0.5217, 0.5764, 0.6309, 0.6845, 0.7366, 0.7897, 0.8419, 0.8922, 0.9414),
-    (0.5224, 0.5768, 0.6308, 0.6840, 0.7366, 0.7897, 0.8419, 0.8923, 0.9412),
-    (0.5233, 0.5770, 0.6305, 0.6838, 0.7369, 0.7898, 0.8418, 0.8924, 0.9412),
-)
-CHROMA_LIGHT = (
-    (0.955, 0.949, 0.944, 0.942, 0.941, 0.940, 0.939, 0.939, 0.939),
-    (0.955, 0.947, 0.938, 0.941, 0.941, 0.940, 0.938, 0.938, 0.939),
-    (0.954, 0.948, 0.944, 0.945, 0.941, 0.943, 0.933, 0.934, 0.940),
-    (0.954, 0.950, 0.947, 0.944, 0.938, 0.929, 0.923, 0.935, 0.944),
-    (0.955, 0.951, 0.947, 0.943, 0.937, 0.934, 0.934, 0.939, 0.944),
-)
-LUMA_DARK = (
-    (0.0789, 0.1988, 0.2983, 0.3758, 0.4300, 0.4629, 0.4792, 0.4853, 0.4875),
-    (0.0785, 0.1982, 0.2980, 0.3781, 0.4331, 0.4663, 0.4808, 0.4782, 0.4671),
-    (0.0810, 0.1968, 0.2975, 0.3770, 0.4336, 0.4683, 0.4823, 0.4734, 0.4497),
-    (0.0977, 0.2009, 0.2957, 0.3740, 0.4328, 0.4688, 0.4827, 0.4731, 0.4470),
-    (0.1174, 0.2074, 0.2938, 0.3698, 0.4291, 0.4670, 0.4815, 0.4733, 0.4474),
-)
-CHROMA_DARK = (
-    (1.370, 1.270, 1.161, 1.056, 0.960, 0.871, 0.786, 0.704, 0.623),
-    (1.364, 1.260, 1.142, 1.049, 0.959, 0.870, 0.785, 0.702, 0.620),
-    (1.349, 1.246, 1.148, 1.065, 0.963, 0.862, 0.782, 0.698, 0.614),
-    (1.340, 1.243, 1.149, 1.056, 0.961, 0.869, 0.779, 0.686, 0.604),
-    (1.336, 1.242, 1.148, 1.054, 0.961, 0.866, 0.772, 0.684, 0.602),
-)
+# Colour response, per appearance: (k, luma gain, chroma gain, offset), sRGB, Rec. 709 luma.
+# The form is the one in Apple's own glass shader (QuartzCore's glass_background_* Metal
+# functions, read from the system metallib): a luma compressor s = 1 - k L that also raises
+# chroma by up to 1.3x, then a saturation matrix with one offset for all channels. The values
+# are Apple's own: read from the shader's uniforms (face_cm*, face_color_matrix_max_luma_complement)
+# while CARenderer drew an NSGlassEffectView in-process (regular style). Fits to screen captures
+# had landed within 0.01 of them. face_cm = chroma_gain I + (luma_gain - chroma_gain) 1 w^T + offset,
+# w = Rec. 709 luma. See color().
+COLOR_LIGHT = (0.06, 0.448, 0.960, 0.52)
+COLOR_DARK = (0.65, 1.045, 1.300, 0.08)
 
 
 @dataclass(frozen=True)
@@ -64,19 +44,30 @@ class GlassParams:
     bezel_px: float = 39.5        # width of the curved rim, logical px
     thickness_px: float = 8.0     # glass height at the top of the rim, logical px
     ior: float = 1.5              # kube.io: "prefer 1.5"
-    max_shift_px: float = 23.0    # strongest refraction, logical px (where the rim bends most)
-    blur_px: float = 15.5         # frost (Gaussian sigma), logical px
+    # Refraction along a quarter circle, shift = A (1 - sqrt(1 - (1 - depth/band)^2)), then a
+    # "blur fill": the bent sample is blended with an unbent, blurrier one (lighten on light
+    # glass, darken on dark) and mixed with it. The structure is Apple's shader. Apple's values
+    # (A 60 pt, band 20 pt, minmax 0.9, mix 0.5) score worse here (0.99 vs 0.45 at 2x), so our
+    # reading of its bend is still off somewhere; these are fitted on top of Apple's frost
+    # (FIT_ONLY in tools/glass_match/opt.py). mix 1.0 means the fill covers the bent sample.
+    max_shift_px: float = 21.7
+    refraction_band_px: float = 2.4
+    blur_fill_minmax: float = 0.89
+    blur_fill_mix: float = 1.0
+    # Frost, Apple's (QuartzCore variable_blur_downsample_compute + the glass shader's mip
+    # taps): the backdrop boxed down to 4 logical px per texel, three levels each blurred by
+    # a 13-tap Gaussian (sigma ~1.79 texels); the glass reads level log2(blur radius 2) = 1,
+    # the blur fill level log2(3.2).
+    frost_texel_px: float = 4.0
+    frost_lod: float = 1.0
+    fill_lod: float = 1.678
     # Apple's regular glass does not lay a tint over the frost: it remaps each pixel's luma L
-    # through a curve and keeps its chroma (c - L), scaled by a gain that also depends on L:
-    #     out = luma(L) + chroma(L) * (c - L)
-    # Light glass lifts black to ~0.53 so dark text always reads; dark glass caps white at
-    # ~0.48 (and even bends back down) so white text always reads. Both curves shift a little
-    # with how bright the whole backdrop is (sRGB, Rec. 709 luma).
-    luma_light: tuple[tuple[float, ...], ...] = LUMA_LIGHT
-    chroma_light: tuple[tuple[float, ...], ...] = CHROMA_LIGHT
-    luma_dark: tuple[tuple[float, ...], ...] = LUMA_DARK
-    chroma_dark: tuple[tuple[float, ...], ...] = CHROMA_DARK
-    chroma: float = 0.15          # red/blue split as a share of the shift
+    # and keeps its chroma (c - L), both through gains that depend on L (see color()).
+    # Light glass lifts black to ~0.52 so dark text always reads; dark glass caps white at
+    # ~0.47 (its luma bends back down past mid-grey) so white text always reads.
+    color_light: tuple[float, float, float, float] = COLOR_LIGHT
+    color_dark: tuple[float, float, float, float] = COLOR_DARK
+    chroma: float = 0.0           # red/blue split as a share of the shift (Apple's regular glass: none)
     light_deg: float = -24.0      # specular angle (screen: 0 = right, -90 = up)
     specular: float = 0.03        # rim highlight strength (Apple's is barely there)
     fresnel: float = 0.02         # edge brightening; keep low or every corner glows white
@@ -91,8 +82,8 @@ class GlassParams:
     shadow_blur_px: float = 14.0
     shadow_opacity: float = 0.0
     contact_offset_px: float = 0.0
-    contact_blur_px: float = 0.7
-    contact_opacity: float = 0.43
+    contact_blur_px: float = 0.68
+    contact_opacity: float = 0.6
 
 
 def profile(x: np.ndarray) -> np.ndarray:
@@ -146,9 +137,10 @@ def build_maps(alpha: np.ndarray, scale: float, p: GlassParams = GlassParams()) 
     crop = (slice(P, -P), slice(P, -P))
     dist, x, ny, nx = dist[crop], x[crop], ny[crop], nx[crop]
 
-    table, cos_t = snell_shift(256, p)
+    _, cos_t = snell_shift(256, p)
     idx = np.clip((x * 255).round().astype(int), 0, 255)
-    shift = table[idx] * p.max_shift_px * scale * (x < 1.0)
+    t = np.clip(np.maximum(dist, 0.0) / (p.refraction_band_px * scale), 0.0, 1.0)
+    shift = p.max_shift_px * scale * (1.0 - np.sqrt(1.0 - (1.0 - t) ** 2))
     # convex glass keeps rays inside: each rim pixel shows the backdrop from further in
     sy, sx = ny * shift, nx * shift
 
@@ -215,13 +207,15 @@ class Appearance:
 
 
 
-def color_curves(light: float, adapt: float = 0.5,
-                 p: GlassParams = GlassParams()) -> tuple[list[float], list[float]]:
-    """The 9 luma and chroma knots for an appearance between dark (0) and light (1), over a
-    backdrop whose mean luma is adapt (0..1)."""
-    def at(table) -> list[float]:
-        t = min(max(adapt, 0.0), 1.0) * (len(table) - 1)
-        i = min(int(t), len(table) - 2)
-        return [a + (b - a) * (t - i) for a, b in zip(table[i], table[i + 1])]
-    mix = lambda a, b: [x + (y - x) * light for x, y in zip(a, b)]
-    return mix(at(p.luma_dark), at(p.luma_light)), mix(at(p.chroma_dark), at(p.chroma_light))
+def color(rgb: np.ndarray, light: float, p: GlassParams = GlassParams()) -> np.ndarray:
+    """The glass's colour response to frosted sRGB colours (..., 3) in 0..1, for an appearance
+    between dark (0) and light (1). Same maths as the composite shader in gpu_glass.py:
+        s = clamp(1 - k L),  out = offset + luma_gain s L + chroma_gain s (1 + 0.3 (1 - s)) (c - L)"""
+    c = np.asarray(rgb, np.float64)
+    L = (c @ np.array([0.2126, 0.7152, 0.0722]))[..., None]
+
+    def respond(q) -> np.ndarray:
+        k, lg, cg, off = q
+        s = np.clip(1 - k * L, 0, 1)
+        return off + lg * s * L + cg * s * (1 + 0.3 * (1 - s)) * (c - L)
+    return np.clip(respond(p.color_dark) * (1 - light) + respond(p.color_light) * light, 0, 1)

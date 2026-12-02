@@ -23,7 +23,7 @@ The app that launches it needs Screen Recording permission. It never takes focus
 | `opt.py` | CMA-ES over geometry, frost, rim light and shadow, starting from the current `GlassParams`; writes `out/best.json` |
 
 Error is mean absolute difference per channel (0–255) over the card plus a 24 pt band
-around it. At the time of fitting (macOS 27.2) the code scored about 1.0.
+around it. At the time of fitting (macOS 27.2) the code scored about 1.0; with the frost mirrored at the card edge (2026-11-30) light 0.63, dark 0.82.
 
 What the captures showed:
 - The colour is not a tint: luma goes through a curve, chroma is mostly kept. Light glass

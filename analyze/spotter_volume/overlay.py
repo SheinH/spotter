@@ -457,7 +457,7 @@ class VolumeCard(QWidget):
         if self._gpu is None or not self._gpu.ready or not self.glass_wanted:
             self.update()
             return
-        self._glass = _qimage(self._gpu.compose(self._amount, self._light, self._luma), self._dpr())
+        self._glass = _qimage(self._gpu.compose(self._amount, self._light), self._dpr())
         self.composes += 1
         self.update()
 

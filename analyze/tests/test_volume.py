@@ -263,8 +263,8 @@ def test_snell_shift_peaks_on_the_rim_and_vanishes_on_the_flat_top():
 
 
 def test_rim_pixels_sample_from_further_inside():
-    from spotter_volume.glass import build_maps
-    m = build_maps(_rect_alpha(), 1.0)
+    from spotter_volume.glass import GlassParams, build_maps
+    m = build_maps(_rect_alpha(), 1.0, GlassParams(max_shift_px=23.0, refraction_band_px=20.0))
     # left edge, middle row: convex glass looks inward, i.e. to the right
     assert m.sx[60, 3] > 1.0 and abs(m.sy[60, 3]) < 0.5
     assert m.sx[60, 100] == 0 and m.sy[60, 100] == 0         # flat centre: straight through
@@ -279,9 +279,24 @@ def _gpu_or_skip():
         pytest.skip(f"no GPU context: {e}")
 
 
+def test_gpu_glass_frost_ignores_what_surrounds_the_card():
+    _gpu_or_skip()
+    from spotter_volume.glass import GlassParams, build_maps
+    from spotter_volume.gpu_glass import GpuGlass
+    p = GlassParams()
+    g = GpuGlass(build_maps(_rect_alpha(), 1.0, p), 1.0, p)
+    under = np.full((200, 280, 3), 255, np.uint8)            # white all around ...
+    under[40:160, 40:240] = 0                                 # ... black under the card
+    g.set_backdrop(under, (40, 40))
+    edge = int(g.compose(1.0, 0.0)[60, 2, 0])
+    g.set_backdrop(np.zeros_like(under), (40, 40))
+    # the edge looks as it would over black everywhere: the white is not blurred in
+    assert abs(edge - int(g.compose(1.0, 0.0)[60, 2, 0])) <= 1
+
+
 def test_gpu_glass_center_follows_the_measured_curves():
     _gpu_or_skip()
-    from spotter_volume.glass import GlassParams, build_maps, color_curves, looks_blank
+    from spotter_volume.glass import GlassParams, build_maps, color, looks_blank
     from spotter_volume.gpu_glass import GpuGlass
     p = GlassParams()
     m = build_maps(_rect_alpha(), 1.0, p)
@@ -289,17 +304,15 @@ def test_gpu_glass_center_follows_the_measured_curves():
 
     def centre(level: int, light: float, amount: float = 1.0) -> int:
         g.set_backdrop(np.full((200, 280, 3), level, np.uint8), (40, 40))   # 40 px margin
-        return int(g.compose(amount, light, level / 255)[60, 100, 0])
+        return int(g.compose(amount, light)[60, 100, 0])
 
-    # flat centre of a flat grey: the luma curve at that grey, nothing else
-    luma, _ = color_curves(0.0, 100 / 255, p)
-    t = 100 / 255 * 8
-    assert abs(centre(100, 0.0) - round(255 * (luma[int(t)] + (luma[int(t) + 1] - luma[int(t)]) * (t % 1)))) <= 1
+    # flat centre of a flat grey: the colour response at that grey, nothing else
+    assert abs(centre(100, 0.0) - round(255 * color(np.full(3, 100 / 255), 0.0, p)[0])) <= 1
     # what makes it legible: dark glass keeps white under ~half, light glass lifts black over half
     assert centre(255, 0.0) < 135 and centre(0, 1.0) > 120
     # not materialized yet: the backdrop shows straight through
     assert abs(centre(100, 0.0, amount=0.0) - 100) <= 1
-    out = g.compose(1.0, 0.0, 0.4)
+    out = g.compose(1.0, 0.0)
     assert out.shape == (120, 200, 4) and out[60, 100, 3] == 255
     assert looks_blank(np.zeros((120, 200, 3), np.uint8))
     g.release()
@@ -312,12 +325,14 @@ def test_appearance_flips_with_hysteresis():
         [False, False, True, True, True, False]
 
 
-def test_colour_curves_blend_between_appearances_and_adaptation():
-    from spotter_volume.glass import LUMA_DARK, LUMA_LIGHT, color_curves
-    assert color_curves(0.0, 0.0)[0] == list(LUMA_DARK[0])
-    assert color_curves(1.0, 1.0)[0] == list(LUMA_LIGHT[-1])
-    mid = color_curves(0.5, 0.0)[0]
-    assert all(abs(m - (a + b) / 2) < 1e-9 for m, a, b in zip(mid, LUMA_DARK[0], LUMA_LIGHT[0]))
+def test_colour_response_keeps_text_legible_and_blends_appearances():
+    from spotter_volume.glass import color
+    black, white, red = np.zeros(3), np.ones(3), np.array([1.0, 0.0, 0.0])
+    assert color(black, 1.0)[0] > 0.5 and color(white, 0.0)[0] < 0.5     # light lifts black, dark caps white
+    assert np.allclose(color(black, 1.0), color(black, 1.0)[0])         # black stays neutral
+    assert color(red, 0.0)[0] > color(red, 0.0)[1] + 0.2                 # chroma kept
+    mid = color(white * 0.4, 0.5)
+    assert np.allclose(mid, (color(white * 0.4, 0.0) + color(white * 0.4, 1.0)) / 2)
 
 
 class _Frames:

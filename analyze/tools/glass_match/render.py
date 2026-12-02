@@ -57,7 +57,7 @@ class Renderer:
         self._key = None
 
     def render(self, bare: np.ndarray, p: glass.GlassParams, light: float, extra: dict) -> np.ndarray:
-        key = (p.bezel_px, p.thickness_px, p.ior, p.max_shift_px, p.light_deg, p.rim_power, p.rim_echo,
+        key = (p.bezel_px, p.thickness_px, p.ior, p.max_shift_px, p.refraction_band_px, p.light_deg, p.rim_power, p.rim_echo,
                p.rim_line_px, p.rim_broad, p.rim_broad_power)
         if key != self._key:
             maps = glass.build_maps(CARD_ALPHA, S, p)
@@ -68,8 +68,7 @@ class Renderer:
         g = self._gpu
         g.p = p
         g.set_backdrop((bare * 255 + 0.5).astype(np.uint8), (X0, Y0))
-        adapt = float((bare[Y0:Y0 + CARD_ALPHA.shape[0], X0:X0 + CARD_ALPHA.shape[1]] @ np.array([0.2126, 0.7152, 0.0722], np.float32)).mean())
-        card = g.compose(1.0, light, adapt).astype(np.float32) / 255.0
+        card = g.compose(1.0, light).astype(np.float32) / 255.0
         out = bare.copy()
         sk = (p.shadow_offset_px, p.shadow_blur_px, p.shadow_opacity, p.contact_offset_px, p.contact_blur_px, p.contact_opacity)
         if getattr(self, "_sk", None) != sk:
