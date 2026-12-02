@@ -66,8 +66,9 @@ WIDTH = 296          # card, logical px
 PAD_X, PAD_Y = 18, 15
 RADIUS = 22          # continuous corners read smaller than circular ones, so a bit larger
 SHADOW = 48          # room around the card for its (wide, soft) shadow
-# logical px around the card the glass samples: 3 sigma of frost plus the strongest refraction
-VICINITY = max(SHADOW, math.ceil(3 * glass.GlassParams().blur_px + glass.GlassParams().max_shift_px))
+# logical px around the card to capture. The glass itself samples only what is under the card
+# (GpuGlass mirrors it outward for the frost), so this just has to cover the shadow.
+VICINITY = max(SHADOW, math.ceil(glass.GlassParams().max_shift_px))
 GAIN_HOLD_MS = 7000  # how long "+1:02" stays before fading
 GLASS_FPS = 30       # how often the glass looks for a changed backdrop while the card is up
 MATERIALIZE_MS = 320
